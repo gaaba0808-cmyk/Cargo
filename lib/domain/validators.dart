@@ -37,3 +37,6 @@ int? parseWeightGrams(String value) {
 String? validateWeight(String? value) => parseWeightGrams(value ?? '') == null
     ? 'Жин 0-ээс их, 1000 кг хүртэл (таслалаас хойш 3 орон)'
     : null;
+
+String? validateRequired(String? value) =>
+    (value ?? '').trim().isEmpty ? 'Заавал бөглөнө' : null;
