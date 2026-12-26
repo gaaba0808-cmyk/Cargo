@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'data/app_database.dart';
 import 'data/auth_repository.dart';
+import 'data/shipment_repository.dart';
 import 'router.dart';
 import 'state/auth_controller.dart';
 
@@ -12,20 +13,21 @@ Future<void> main() async {
   final db = await openAppDatabase();
   final auth = AuthController(AuthRepository(db));
   await auth.restore();
-  runApp(CargoApp(auth: auth));
+  runApp(CargoApp(auth: auth, shipments: ShipmentRepository(db)));
 }
 
 class CargoApp extends StatefulWidget {
-  const CargoApp({super.key, required this.auth});
+  const CargoApp({super.key, required this.auth, required this.shipments});
 
   final AuthController auth;
+  final ShipmentRepository shipments;
 
   @override
   State<CargoApp> createState() => _CargoAppState();
 }
 
 class _CargoAppState extends State<CargoApp> {
-  late final GoRouter _router = createRouter(widget.auth);
+  late final GoRouter _router = createRouter(widget.auth, widget.shipments);
 
   @override
   void dispose() {
