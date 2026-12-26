@@ -1,3 +1,1 @@
-# cargo_app
-
-A new Flutter project.
+# Cargo
