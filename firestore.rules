@@ -1,0 +1,111 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return request.auth != null && profile().role == 'admin';
+    }
+
+    // Хэрэглэгчийн мэдээлэл. Баримтын нэр нь Firebase Auth-ийн uid.
+    match /users/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+
+      // Хүн өөрийгөө зөвхөн «customer» ролетой бүртгэнэ.
+      // Админ ролийг зөвхөн Firebase console-оос өгнө.
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'phone', 'role'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.phone.matches('[6-9][0-9]{7}')
+        && request.auth.token.email.split('@')[0] == request.resource.data.phone
+        && request.resource.data.role == 'customer';
+    }
+
+    // Ачаа. Баримтын нэр нь трак код тул давхардах боломжгүй.
+    match /shipments/{trackCode} {
+      function isOwner() {
+        return request.auth != null && resource.data.ownerUid == request.auth.uid;
+      }
+
+      // Байхгүй кодыг шалгахад resource == null байна.
+      allow get: if request.auth != null
+        && (resource == null || isOwner() || isAdmin());
+      allow list: if isOwner() || isAdmin();
+
+      allow create: if request.auth != null
+        && trackCode.matches('[A-Z0-9]{8,20}')
+        && request.resource.data.keys().hasOnly(['ownerUid', 'ownerName',
+          'ownerPhone', 'description', 'status', 'weightGrams', 'price', 'history'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && profile().role == 'customer'
+        && request.resource.data.ownerName == profile().name
+        && request.resource.data.ownerPhone == profile().phone
+        && validDescription()
+        && request.resource.data.status == 'registered'
+        && request.resource.data.weightGrams == null
+        && request.resource.data.price == null
+        && request.resource.data.history.keys().hasOnly(['registered'])
+        && request.resource.data.history.registered is timestamp
+        && request.resource.data.history.registered <= request.time;
+
+      allow delete: if isOwner() && resource.data.status == 'registered';
+
+      allow update: if (isOwner() && ownerEdits())
+        || (isAdmin() && (adminWeighs() || adminAdvances()));
+
+      function changed() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+
+      function validDescription() {
+        return request.resource.data.description is string
+          && request.resource.data.description.size() > 0;
+      }
+
+      function ownerEdits() {
+        return resource.data.status == 'registered'
+          && changed().hasOnly(['description'])
+          && validDescription();
+      }
+
+      function adminWeighs() {
+        let grams = request.resource.data.weightGrams;
+        return resource.data.status == 'atWarehouse'
+          && changed().hasOnly(['weightGrams', 'price'])
+          && grams is int && grams > 0 && grams <= 1000000
+          && validPrice(grams, request.resource.data.price);
+      }
+
+      // lib/domain/pricing.dart-тай ижил: 3200₮/кг, дугуйлна, доод үнэ 3000₮.
+      function validPrice(grams, price) {
+        let total = grams * 3200 + 500;
+        return price is int && (total < 3000 * 1000
+          ? price == 3000
+          : price * 1000 <= total && total < (price + 1) * 1000);
+      }
+
+      // Зөвхөн дараагийн төлөв рүү, түүхийн яг нэг мөртэй хамт.
+      function adminAdvances() {
+        let next = {
+          'registered': 'atWarehouse',
+          'atWarehouse': 'inTransit',
+          'inTransit': 'arrivedUb',
+          'arrivedUb': 'delivered'
+        };
+        let to = request.resource.data.status;
+        let history = request.resource.data.history;
+        return resource.data.status in next
+          && to == next[resource.data.status]
+          && (to != 'inTransit' || resource.data.weightGrams != null)
+          && changed().hasOnly(['status', 'history'])
+          && history.diff(resource.data.history).affectedKeys().hasOnly([to])
+          && history[to] == request.time;
+      }
+    }
+  }
+}
