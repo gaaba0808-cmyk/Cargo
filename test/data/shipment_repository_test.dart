@@ -2,6 +2,7 @@ import 'package:cargo_app/data/app_database.dart';
 import 'package:cargo_app/data/auth_repository.dart';
 import 'package:cargo_app/data/shipment_repository.dart';
 import 'package:cargo_app/domain/app_exception.dart';
+import 'package:cargo_app/domain/shipment.dart';
 import 'package:cargo_app/domain/shipment_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -65,5 +66,46 @@ void main() {
     await repo.delete(bat, id);
     expect(await repo.listForOwner(bat), isEmpty);
     expect(await repo.history(id), isEmpty);
+  });
+
+  test('админ бүх ачааг эзний нэр, утастай нь харна', () async {
+    await repo.add(bat, 'TRACK001', 'Гутал');
+    await repo.add(bold, 'TRACK002', 'Цамц');
+    final all = await repo.listAll();
+    expect(all.map((s) => s.ownerPhone), ['88112233', '99112233']);
+  });
+
+  test('жин, төлөв дүрмийн дагуу урагшилж, түүх бичигдэнэ', () async {
+    await repo.add(bat, 'TRACK001', 'Гутал');
+    Future<Shipment> current() async => (await repo.listForOwner(bat)).single;
+    final id = (await current()).id;
+
+    // Агуулахад ирээгүй байхад жинлэхгүй, алхам алгасахгүй.
+    await expectLater(repo.setWeight(id, 2500), isAppException);
+    await expectLater(
+      repo.advance(id, ShipmentStatus.inTransit),
+      isAppException,
+    );
+
+    await repo.advance(id, ShipmentStatus.atWarehouse);
+    // Жингүй бол тээвэрлэлтэд гарахгүй, түүх ч нэмэгдэхгүй.
+    await expectLater(
+      repo.advance(id, ShipmentStatus.inTransit),
+      isAppException,
+    );
+    expect(await repo.history(id), hasLength(2));
+
+    await repo.setWeight(id, 2500);
+    expect((await current()).price, 8000);
+
+    await repo.advance(id, ShipmentStatus.inTransit);
+    await expectLater(repo.setWeight(id, 9000), isAppException);
+    await repo.advance(id, ShipmentStatus.arrivedUb);
+    await repo.advance(id, ShipmentStatus.delivered);
+    expect((await current()).status, ShipmentStatus.delivered);
+    expect(
+      (await repo.history(id)).map((h) => h.status),
+      ShipmentStatus.values,
+    );
   });
 }

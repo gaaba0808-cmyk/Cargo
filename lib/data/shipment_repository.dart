@@ -1,6 +1,8 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../domain/app_exception.dart';
+import '../domain/owned_shipment.dart';
+import '../domain/pricing.dart';
 import '../domain/shipment.dart';
 import '../domain/shipment_status.dart';
 import '../domain/validators.dart';
@@ -19,6 +21,61 @@ class ShipmentRepository {
     );
     return rows.map(_toShipment).toList();
   }
+
+  /// Админд: бүх ачаа, эзний мэдээлэлтэй нь.
+  Future<List<OwnedShipment>> listAll() async {
+    final rows = await _db.rawQuery('''
+      SELECT s.*, u.name AS owner_name, u.phone AS owner_phone
+      FROM shipments s JOIN users u ON u.id = s.owner_id
+      ORDER BY s.id DESC''');
+    return [
+      for (final row in rows)
+        OwnedShipment(
+          shipment: _toShipment(row),
+          ownerName: row['owner_name']! as String,
+          ownerPhone: row['owner_phone']! as String,
+        ),
+    ];
+  }
+
+  /// Админ жин бүртгэнэ, үнэ автоматаар бодогдоно.
+  Future<void> setWeight(int shipmentId, int weightGrams) async {
+    final count = await _db.update(
+      'shipments',
+      {'weight_grams': weightGrams, 'price': calculatePrice(weightGrams)},
+      where: 'id = ? AND status = ?',
+      whereArgs: [shipmentId, ShipmentStatus.atWarehouse.name],
+    );
+    if (count == 0) {
+      throw const AppException('Жинг зөвхөн «Агуулахад ирсэн» төлөвт бүртгэнэ');
+    }
+  }
+
+  /// Админ төлөвийг [to] руу урагшлуулна. Дүрмийг сан дахь одоогийн төлвөөр
+  /// шалгаж, шинэ төлөв ба түүхийг нэг transaction-д бичнэ.
+  Future<void> advance(int shipmentId, ShipmentStatus to) =>
+      _db.transaction((txn) async {
+        final rows = await txn.query(
+          'shipments',
+          where: 'id = ?',
+          whereArgs: [shipmentId],
+        );
+        if (rows.isEmpty) throw const AppException('Ачаа олдсонгүй');
+        final current = _toShipment(rows.first);
+        final error = checkTransition(
+          from: current.status,
+          to: to,
+          weightGrams: current.weightGrams,
+        );
+        if (error != null) throw AppException(error);
+        await txn.update(
+          'shipments',
+          {'status': to.name},
+          where: 'id = ?',
+          whereArgs: [shipmentId],
+        );
+        await _addHistory(txn, shipmentId, to);
+      });
 
   Future<List<StatusChange>> history(int shipmentId) async {
     final rows = await _db.query(
@@ -47,11 +104,7 @@ class ShipmentRepository {
             'description': description.trim(),
             'status': ShipmentStatus.registered.name,
           });
-          await txn.insert('status_history', {
-            'shipment_id': id,
-            'status': ShipmentStatus.registered.name,
-            'changed_at': DateTime.now().millisecondsSinceEpoch,
-          });
+          await _addHistory(txn, id, ShipmentStatus.registered);
         }),
       );
 
@@ -109,6 +162,16 @@ class ShipmentRepository {
       rethrow;
     }
   }
+
+  Future<void> _addHistory(
+    Transaction txn,
+    int shipmentId,
+    ShipmentStatus status,
+  ) => txn.insert('status_history', {
+    'shipment_id': shipmentId,
+    'status': status.name,
+    'changed_at': DateTime.now().millisecondsSinceEpoch,
+  });
 
   Shipment _toShipment(Map<String, Object?> row) => Shipment(
     id: row['id']! as int,
