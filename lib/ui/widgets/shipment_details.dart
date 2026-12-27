@@ -10,9 +10,13 @@ class ShipmentDetails extends StatefulWidget {
     super.key,
     required this.shipment,
     required this.loadHistory,
+    this.owner,
   });
 
   final Shipment shipment;
+
+  /// Эзний нэр, утас. Зөвхөн админд харуулна.
+  final String? owner;
   final Future<List<StatusChange>> Function() loadHistory;
 
   @override
@@ -38,6 +42,7 @@ class _ShipmentDetailsState extends State<ShipmentDetails> {
       children: [
         _row('Трак код', shipment.trackCode),
         _row('Тайлбар', shipment.description),
+        if (widget.owner != null) _row('Эзэн', widget.owner!),
         _row('Төлөв', shipment.status.label),
         _row('Жин', formatWeight(shipment.weightGrams)),
         _row('Үнэ', formatPrice(shipment.price)),
