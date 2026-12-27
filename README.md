@@ -1,14 +1,25 @@
 # Карго
 
 Гадаадаас ирж буй ачааг бүртгэж, явцыг нь хянах Flutter апп.
-Төсөл хийгдэж байна.
+Хэрэглэгч ачаагаа бүртгүүлж хянана, админ жинлэж, төлөвийг нь урагшлуулна.
+
+## Дэлгэцүүд
+
+<img src="docs/login.png" width="180" alt="Нэвтрэх">
+<img src="docs/customer.png" width="180" alt="Хэрэглэгчийн жагсаалт">
+<img src="docs/admin.png" width="180" alt="Админы жагсаалт">
+<img src="docs/weight.png" width="180" alt="Жин бүртгэх">
+<img src="docs/detail.png" width="180" alt="Төлөвийн түүх">
 
 ## Ажиллуулах
+
+Flutter 3.50, Dart 3.14, Android утас эсвэл emulator, интернэт хэрэгтэй.
 
 ```
 flutter pub get
 flutter run
 flutter test
+flutter build apk --release
 ```
 
 ## Туршилтын админ
@@ -33,6 +44,13 @@ flutter test
 - **SQLite** бол утсан дээрх хуулбар: интернэтгүй үед сүүлийн өгөгдлийг харуулна.
 - **Firebase Auth** нууц үгийг хадгална. SQLite-д зөвхөн PBKDF2 hash байна.
 - Ролийг `firestore.rules` хамгаална. Админ ролийг зөвхөн Firebase console-оос өгнө.
+
+## Хийж амжаагүй зүйл
+
+- Интернэтгүй үед зөвхөн харах боломжтой, ачаа нэмэх, засах боломжгүй.
+- Өөр утаснаас хийсэн өөрчлөлт «Шинэчлэх» товч дарахад харагдана.
+- Security Rules-ийн автомат тест repo-д ороогүй.
+- Release APK debug түлхүүрээр гарын үсэглэгдсэн.
 
 ## AI ашигласан байдал
 
