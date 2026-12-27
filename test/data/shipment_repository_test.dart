@@ -1,111 +1,120 @@
 import 'package:cargo_app/data/app_database.dart';
-import 'package:cargo_app/data/auth_repository.dart';
+import 'package:cargo_app/data/cloud_shipments.dart';
 import 'package:cargo_app/data/shipment_repository.dart';
 import 'package:cargo_app/domain/app_exception.dart';
+import 'package:cargo_app/domain/app_user.dart';
 import 'package:cargo_app/domain/shipment.dart';
 import 'package:cargo_app/domain/shipment_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+/// Firestore-ийн оронд бэлэн жагсаалт буцаана. null бол интернэтгүй.
+class _FakeCloud extends Fake implements CloudShipments {
+  List<ShipmentRecord>? records = [];
+
+  @override
+  Future<List<ShipmentRecord>> fetch(AppUser user) async => [
+    ...records ?? (throw const OfflineException()),
+  ];
+}
+
+ShipmentRecord record(String track, String phone, List<int> historyDays) => (
+  shipment: Shipment(
+    trackCode: track,
+    ownerName: 'Эзэн $phone',
+    ownerPhone: phone,
+    description: 'Гутал',
+    status: ShipmentStatus.values[historyDays.length - 1],
+  ),
+  history: [
+    for (final (i, day) in historyDays.indexed)
+      StatusChange(ShipmentStatus.values[i], DateTime(2026, 12, day)),
+  ],
+);
+
 void main() {
+  const bat = AppUser(
+    id: 5,
+    name: 'Бат',
+    phone: '99112233',
+    role: UserRole.customer,
+  );
+  const admin = AppUser(
+    id: 1,
+    name: 'Админ',
+    phone: adminPhone,
+    role: UserRole.admin,
+  );
   late Database db;
+  late _FakeCloud cloud;
   late ShipmentRepository repo;
-  late int bat;
-  late int bold;
 
   setUp(() async {
     db = await openDatabaseAt(
       databaseFactoryFfiNoIsolate,
       inMemoryDatabasePath,
     );
-    repo = ShipmentRepository(db);
-    final auth = AuthRepository(db);
-    Future<int> register(String phone) async =>
-        (await auth.register(name: 'Х', phone: phone, password: '123456')).id;
-    bat = await register('99112233');
-    bold = await register('88112233');
+    cloud = _FakeCloud();
+    repo = ShipmentRepository(db, cloud);
   });
   tearDown(() => db.close());
 
-  final isAppException = throwsA(isA<AppException>());
+  Future<List<String>> codes(AppUser user) async => [
+    for (final s in await repo.list(user)) s.trackCode,
+  ];
 
-  test('ачаа нэмэхэд түүхтэйгээ, том үсгээр хадгалагдана', () async {
-    await repo.add(bat, 'track001', 'Гутал');
-    final shipment = (await repo.listForOwner(bat)).single;
-    expect(shipment.trackCode, 'TRACK001');
-    final history = await repo.history(shipment.id);
-    expect(history.single.status, ShipmentStatus.registered);
+  test('админ бүгдийг, хэрэглэгч зөвхөн өөрийнхөө ачааг харна', () async {
+    cloud.records = [
+      record('TRACK002', '88112233', [21]),
+      record('TRACK001', '99112233', [20]),
+    ];
+    await repo.refresh(admin);
+    expect(await codes(admin), ['TRACK002', 'TRACK001']);
+    expect(await codes(bat), ['TRACK001']);
   });
 
-  test('хэрэглэгч зөвхөн өөрийн ачааг харж, засаж, устгана', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    final id = (await repo.listForOwner(bat)).single.id;
-    expect(await repo.listForOwner(bold), isEmpty);
-    await expectLater(repo.edit(bold, id, 'TRACK002', 'Х'), isAppException);
-    await expectLater(repo.delete(bold, id), isAppException);
-    expect((await repo.listForOwner(bat)).single.trackCode, 'TRACK001');
+  test('төлөвийн түүх огноотойгоо хадгалагдана', () async {
+    cloud.records = [
+      record('TRACK001', '99112233', [20, 21, 23]),
+    ];
+    await repo.refresh(bat);
+    final history = await repo.history('TRACK001');
+    expect(history.map((h) => h.status), ShipmentStatus.values.take(3));
+    expect(history.last.changedAt, DateTime(2026, 12, 23));
   });
 
-  test('трак код өөр хэрэглэгчийнхтэй ч давхардахгүй', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    await expectLater(repo.add(bold, 'track001', 'Цамц'), isAppException);
+  test('интернэтгүй үед өмнөх хуулбар хэвээр үлдэнэ', () async {
+    cloud.records = [
+      record('TRACK001', '99112233', [20]),
+    ];
+    expect(await repo.tryRefresh(bat), isTrue);
+    cloud.records = null;
+    expect(await repo.tryRefresh(bat), isFalse);
+    expect(await codes(bat), ['TRACK001']);
   });
 
-  test('«Бүртгүүлсэн»-ээс хойш засах, устгах боломжгүй', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    final id = (await repo.listForOwner(bat)).single.id;
-    await repo.edit(bat, id, 'TRACK002', 'Цамц');
-    await db.update('shipments', {'status': ShipmentStatus.atWarehouse.name});
-    await expectLater(repo.edit(bat, id, 'TRACK003', 'Х'), isAppException);
-    await expectLater(repo.delete(bat, id), isAppException);
+  test('шинэчлэхэд серверээс устсан ачаа, түүх нь арилна', () async {
+    cloud.records = [
+      record('TRACK001', '99112233', [20]),
+    ];
+    await repo.refresh(bat);
+    cloud.records = [];
+    await repo.refresh(bat);
+    expect(await codes(bat), isEmpty);
+    expect(await db.query('status_history'), isEmpty);
   });
 
-  test('устгахад түүх нь хамт устна', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    final id = (await repo.listForOwner(bat)).single.id;
-    await repo.delete(bat, id);
-    expect(await repo.listForOwner(bat), isEmpty);
-    expect(await repo.history(id), isEmpty);
-  });
-
-  test('админ бүх ачааг эзний нэр, утастай нь харна', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    await repo.add(bold, 'TRACK002', 'Цамц');
-    final all = await repo.listAll();
-    expect(all.map((s) => s.ownerPhone), ['88112233', '99112233']);
-  });
-
-  test('жин, төлөв дүрмийн дагуу урагшилж, түүх бичигдэнэ', () async {
-    await repo.add(bat, 'TRACK001', 'Гутал');
-    Future<Shipment> current() async => (await repo.listForOwner(bat)).single;
-    final id = (await current()).id;
-
-    // Агуулахад ирээгүй байхад жинлэхгүй, алхам алгасахгүй.
-    await expectLater(repo.setWeight(id, 2500), isAppException);
-    await expectLater(
-      repo.advance(id, ShipmentStatus.inTransit),
-      isAppException,
-    );
-
-    await repo.advance(id, ShipmentStatus.atWarehouse);
-    // Жингүй бол тээвэрлэлтэд гарахгүй, түүх ч нэмэгдэхгүй.
-    await expectLater(
-      repo.advance(id, ShipmentStatus.inTransit),
-      isAppException,
-    );
-    expect(await repo.history(id), hasLength(2));
-
-    await repo.setWeight(id, 2500);
-    expect((await current()).price, 8000);
-
-    await repo.advance(id, ShipmentStatus.inTransit);
-    await expectLater(repo.setWeight(id, 9000), isAppException);
-    await repo.advance(id, ShipmentStatus.arrivedUb);
-    await repo.advance(id, ShipmentStatus.delivered);
-    expect((await current()).status, ShipmentStatus.delivered);
-    expect(
-      (await repo.history(id)).map((h) => h.status),
-      ShipmentStatus.values,
-    );
+  test('дундуур нь алдаа гарвал transaction буцаж, хуулбар үлдэнэ', () async {
+    cloud.records = [
+      record('TRACK001', '99112233', [20]),
+    ];
+    await repo.refresh(bat);
+    // Давхар код UNIQUE дүрмийг зөрчинө.
+    cloud.records = [
+      record('TRACK002', '99112233', [21]),
+      record('TRACK002', '99112233', [22]),
+    ];
+    await expectLater(repo.refresh(bat), throwsA(isA<DatabaseException>()));
+    expect(await codes(bat), ['TRACK001']);
   });
 }

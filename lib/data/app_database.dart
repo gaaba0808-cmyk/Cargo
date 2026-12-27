@@ -4,7 +4,8 @@ import 'package:sqflite/sqflite.dart';
 import '../domain/app_user.dart';
 import 'password_hasher.dart';
 
-/// Туршилтын админ. Сан анх үүсэхэд бүртгэгдэнэ.
+/// Туршилтын админ. Сан анх үүсэхэд бүртгэгдэнэ. Firebase дээр мөн адил
+/// утас, нууц үгтэй бүртгэл байна.
 const adminPhone = '99000000';
 const adminPassword = 'admin123';
 
@@ -18,9 +19,21 @@ Future<Database> openDatabaseAt(DatabaseFactory factory, String path) =>
     factory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 2,
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
         onCreate: _create,
+        onUpgrade: (db, _, version) async {
+          // v1 нь Firebase-ээс өмнөх туршилтын хувилбар байсан.
+          for (final table in [
+            'session',
+            'status_history',
+            'shipments',
+            'users',
+          ]) {
+            await db.execute('DROP TABLE $table');
+          }
+          await _create(db, version);
+        },
       ),
     );
 
@@ -30,7 +43,7 @@ Future<void> _create(Database db, int version) async {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       phone TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
+      password_hash TEXT,
       role TEXT NOT NULL CHECK (role IN ('customer', 'admin'))
     )''');
   await db.execute('''

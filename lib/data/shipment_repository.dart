@@ -1,88 +1,41 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../domain/app_exception.dart';
-import '../domain/owned_shipment.dart';
-import '../domain/pricing.dart';
+import '../domain/app_user.dart';
 import '../domain/shipment.dart';
 import '../domain/shipment_status.dart';
 import '../domain/validators.dart';
+import 'cloud_shipments.dart';
 
+/// Бичихдээ Firestore руу, уншихдаа SQLite хуулбараас.
+/// [refresh] нь Firestore-оос татаж хуулбарыг шинэчилнэ.
 class ShipmentRepository {
-  ShipmentRepository(this._db);
+  ShipmentRepository(this._db, this._cloud);
 
   final Database _db;
+  final CloudShipments _cloud;
 
-  Future<List<Shipment>> listForOwner(int ownerId) async {
-    final rows = await _db.query(
-      'shipments',
-      where: 'owner_id = ?',
-      whereArgs: [ownerId],
-      orderBy: 'id DESC',
+  /// Админд бүх ачаа, хэрэглэгчид зөвхөн өөрийнх нь.
+  Future<List<Shipment>> list(AppUser user) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT s.*, u.name AS owner_name, u.phone AS owner_phone
+      FROM shipments s JOIN users u ON u.id = s.owner_id
+      WHERE ? OR u.phone = ?
+      ORDER BY s.id DESC''',
+      [user.isAdmin ? 1 : 0, user.phone],
     );
     return rows.map(_toShipment).toList();
   }
 
-  /// Админд: бүх ачаа, эзний мэдээлэлтэй нь.
-  Future<List<OwnedShipment>> listAll() async {
-    final rows = await _db.rawQuery('''
-      SELECT s.*, u.name AS owner_name, u.phone AS owner_phone
-      FROM shipments s JOIN users u ON u.id = s.owner_id
-      ORDER BY s.id DESC''');
-    return [
-      for (final row in rows)
-        OwnedShipment(
-          shipment: _toShipment(row),
-          ownerName: row['owner_name']! as String,
-          ownerPhone: row['owner_phone']! as String,
-        ),
-    ];
-  }
-
-  /// Админ жин бүртгэнэ, үнэ автоматаар бодогдоно.
-  Future<void> setWeight(int shipmentId, int weightGrams) async {
-    final count = await _db.update(
-      'shipments',
-      {'weight_grams': weightGrams, 'price': calculatePrice(weightGrams)},
-      where: 'id = ? AND status = ?',
-      whereArgs: [shipmentId, ShipmentStatus.atWarehouse.name],
-    );
-    if (count == 0) {
-      throw const AppException('Жинг зөвхөн «Агуулахад ирсэн» төлөвт бүртгэнэ');
-    }
-  }
-
-  /// Админ төлөвийг [to] руу урагшлуулна. Дүрмийг сан дахь одоогийн төлвөөр
-  /// шалгаж, шинэ төлөв ба түүхийг нэг transaction-д бичнэ.
-  Future<void> advance(int shipmentId, ShipmentStatus to) =>
-      _db.transaction((txn) async {
-        final rows = await txn.query(
-          'shipments',
-          where: 'id = ?',
-          whereArgs: [shipmentId],
-        );
-        if (rows.isEmpty) throw const AppException('Ачаа олдсонгүй');
-        final current = _toShipment(rows.first);
-        final error = checkTransition(
-          from: current.status,
-          to: to,
-          weightGrams: current.weightGrams,
-        );
-        if (error != null) throw AppException(error);
-        await txn.update(
-          'shipments',
-          {'status': to.name},
-          where: 'id = ?',
-          whereArgs: [shipmentId],
-        );
-        await _addHistory(txn, shipmentId, to);
-      });
-
-  Future<List<StatusChange>> history(int shipmentId) async {
-    final rows = await _db.query(
-      'status_history',
-      where: 'shipment_id = ?',
-      whereArgs: [shipmentId],
-      orderBy: 'id',
+  Future<List<StatusChange>> history(String trackCode) async {
+    final rows = await _db.rawQuery(
+      '''
+      SELECT h.status, h.changed_at
+      FROM status_history h JOIN shipments s ON s.id = h.shipment_id
+      WHERE s.track_code = ?
+      ORDER BY h.id''',
+      [trackCode],
     );
     return [
       for (final row in rows)
@@ -93,89 +46,80 @@ class ShipmentRepository {
     ];
   }
 
-  /// Ачаа ба түүхийн эхний мөрийг нэг transaction-д бичнэ:
-  /// аль нэг нь амжилтгүй бол хоёул хадгалагдахгүй.
-  Future<void> add(int ownerId, String trackCode, String description) =>
-      _guardDuplicate(
-        () => _db.transaction((txn) async {
-          final id = await txn.insert('shipments', {
-            'owner_id': ownerId,
-            'track_code': normalizeTrackCode(trackCode),
-            'description': description.trim(),
-            'status': ShipmentStatus.registered.name,
-          });
-          await _addHistory(txn, id, ShipmentStatus.registered);
-        }),
-      );
-
-  Future<void> edit(
-    int ownerId,
-    int shipmentId,
-    String trackCode,
-    String description,
-  ) => _guardDuplicate(() async {
-    final count = await _db.update(
-      'shipments',
-      {
-        'track_code': normalizeTrackCode(trackCode),
-        'description': description.trim(),
-      },
-      where: _editableWhere,
-      whereArgs: _editableArgs(ownerId, shipmentId),
+  /// Хуулбарыг бүхэлд нь сольно. Ачаа, түүхийг нэг transaction-д бичдэг тул
+  /// дундуур нь алдаа гарвал өмнөх хуулбар хэвээр үлдэнэ.
+  Future<void> refresh(AppUser user) async {
+    final records = await _cloud.fetch(user);
+    records.sort(
+      (a, b) => a.history.first.changedAt.compareTo(b.history.first.changedAt),
     );
-    _requireChanged(count);
-  });
-
-  Future<void> delete(int ownerId, int shipmentId) async {
-    final count = await _db.delete(
-      'shipments',
-      where: _editableWhere,
-      whereArgs: _editableArgs(ownerId, shipmentId),
-    );
-    _requireChanged(count);
-  }
-
-  /// Эзэн нь мөн эсэх, төлөв нь «Бүртгүүлсэн» эсэхийг query өөрөө шалгана.
-  static const _editableWhere = 'id = ? AND owner_id = ? AND status = ?';
-
-  List<Object> _editableArgs(int ownerId, int shipmentId) => [
-    shipmentId,
-    ownerId,
-    ShipmentStatus.registered.name,
-  ];
-
-  void _requireChanged(int count) {
-    if (count == 0) {
-      throw const AppException(
-        'Зөвхөн «Бүртгүүлсэн» төлөвтэй өөрийн ачааг засах, устгах боломжтой',
-      );
-    }
-  }
-
-  Future<void> _guardDuplicate(Future<void> Function() action) async {
-    try {
-      await action();
-    } on DatabaseException catch (e) {
-      if (e.isUniqueConstraintError()) {
-        throw const AppException('Энэ трак код бүртгэлтэй байна');
+    await _db.transaction((txn) async {
+      await txn.delete('shipments');
+      for (final record in records) {
+        await _insert(txn, record);
       }
-      rethrow;
+    });
+  }
+
+  /// [refresh]-тэй адил, гэхдээ интернэтгүй бол алдаа биш false буцаана.
+  Future<bool> tryRefresh(AppUser user) async {
+    try {
+      await refresh(user);
+      return true;
+    } on OfflineException {
+      return false;
     }
   }
 
-  Future<void> _addHistory(
-    Transaction txn,
-    int shipmentId,
-    ShipmentStatus status,
-  ) => txn.insert('status_history', {
-    'shipment_id': shipmentId,
-    'status': status.name,
-    'changed_at': DateTime.now().millisecondsSinceEpoch,
-  });
+  Future<void> add(AppUser owner, String trackCode, String description) =>
+      _cloud.add(owner, normalizeTrackCode(trackCode), description.trim());
+
+  Future<void> edit(String oldCode, String newCode, String description) =>
+      _cloud.edit(oldCode, normalizeTrackCode(newCode), description.trim());
+
+  Future<void> delete(String trackCode) => _cloud.delete(trackCode);
+
+  Future<void> setWeight(String trackCode, int weightGrams) =>
+      _cloud.setWeight(trackCode, weightGrams);
+
+  Future<void> advance(String trackCode, ShipmentStatus to) =>
+      _cloud.advance(trackCode, to);
+
+  Future<void> _insert(Transaction txn, ShipmentRecord record) async {
+    final shipment = record.shipment;
+    // Админы утсан дээр эзэн нь хараахан байхгүй байж болно.
+    await txn.insert('users', {
+      'name': shipment.ownerName,
+      'phone': shipment.ownerPhone,
+      'role': UserRole.customer.name,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    final owners = await txn.query(
+      'users',
+      columns: ['id'],
+      where: 'phone = ?',
+      whereArgs: [shipment.ownerPhone],
+    );
+    final id = await txn.insert('shipments', {
+      'owner_id': owners.single['id'],
+      'track_code': shipment.trackCode,
+      'description': shipment.description,
+      'weight_grams': shipment.weightGrams,
+      'price': shipment.price,
+      'status': shipment.status.name,
+    });
+    for (final change in record.history) {
+      await txn.insert('status_history', {
+        'shipment_id': id,
+        'status': change.status.name,
+        'changed_at': change.changedAt.millisecondsSinceEpoch,
+      });
+    }
+  }
 
   Shipment _toShipment(Map<String, Object?> row) => Shipment(
-    id: row['id']! as int,
     trackCode: row['track_code']! as String,
+    ownerName: row['owner_name']! as String,
+    ownerPhone: row['owner_phone']! as String,
     description: row['description']! as String,
     status: ShipmentStatus.values.byName(row['status']! as String),
     weightGrams: row['weight_grams'] as int?,

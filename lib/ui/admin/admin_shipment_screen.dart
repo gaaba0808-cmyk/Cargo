@@ -1,33 +1,34 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../../state/admin_shipments.dart';
+import '../../state/shipments_controller.dart';
 import '../widgets/message_view.dart';
 import '../widgets/shipment_details.dart';
 import '../widgets/submit_form.dart';
 import 'weight_form.dart';
 
 class AdminShipmentScreen extends StatelessWidget {
-  const AdminShipmentScreen({super.key, required this.shipmentId});
+  const AdminShipmentScreen({super.key, required this.trackCode});
 
-  final int shipmentId;
+  final String trackCode;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Ачааны дэлгэрэнгүй')),
-    body: _body(context.watch<AdminShipments>()),
+    body: _body(context.watch<ShipmentsController>()),
   );
 
-  Widget _body(AdminShipments state) {
-    final item = state.byId(shipmentId);
-    if (item == null) return const MessageView(message: 'Ачаа олдсонгүй');
-    final shipment = item.shipment;
+  Widget _body(ShipmentsController state) {
+    final shipment = state.find(trackCode);
+    if (shipment == null) {
+      return const MessageView(message: 'Ачаа олдсонгүй');
+    }
     final next = shipment.status.next;
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
         if (shipment.status.canSetWeight) ...[
-          WeightForm(onSave: (grams) => state.setWeight(shipmentId, grams)),
+          WeightForm(onSave: (grams) => state.setWeight(trackCode, grams)),
           const SizedBox(height: 16),
         ],
         if (next != null) ...[
@@ -36,14 +37,14 @@ class AdminShipmentScreen extends StatelessWidget {
             key: ValueKey((shipment.status, shipment.weightGrams)),
             fields: const [],
             submitLabel: '«${next.label}» болгох',
-            onSubmit: () => state.advance(shipmentId, next),
+            onSubmit: () => state.advance(trackCode, next),
           ),
           const SizedBox(height: 16),
         ],
         ShipmentDetails(
           shipment: shipment,
-          owner: '${item.ownerName} · ${item.ownerPhone}',
-          loadHistory: () => state.history(shipmentId),
+          owner: '${shipment.ownerName} · ${shipment.ownerPhone}',
+          loadHistory: () => state.history(trackCode),
         ),
       ],
     );

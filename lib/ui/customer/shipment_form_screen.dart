@@ -2,9 +2,10 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../domain/access.dart';
 import '../../domain/shipment.dart';
 import '../../domain/validators.dart';
-import '../../state/customer_shipments.dart';
+import '../../state/shipments_controller.dart';
 import '../widgets/submit_form.dart';
 
 /// [shipment] null бол шинэ ачаа нэмнэ, үгүй бол түүнийг засна.
@@ -33,14 +34,15 @@ class _ShipmentFormScreenState extends State<ShipmentFormScreen> {
   }
 
   Future<void> _save() async {
-    final state = context.read<CustomerShipments>();
+    final state = context.read<ShipmentsController>();
     final shipment = widget.shipment;
     if (shipment == null) {
       await state.add(_trackCode.text, _description.text);
     } else {
-      await state.edit(shipment.id, _trackCode.text, _description.text);
+      await state.edit(shipment.trackCode, _trackCode.text, _description.text);
     }
-    if (mounted) context.pop();
+    // Трак код солигдсон байж болох тул дэлгэрэнгүй рүү биш, жагсаалт руу очно.
+    if (mounted) context.go(customerPath);
   }
 
   @override

@@ -5,17 +5,17 @@ import 'package:provider/provider.dart';
 import '../../domain/access.dart';
 import '../../domain/app_exception.dart';
 import '../../domain/shipment.dart';
-import '../../state/customer_shipments.dart';
+import '../../state/shipments_controller.dart';
 import '../widgets/message_view.dart';
 import '../widgets/shipment_details.dart';
 
 class CustomerShipmentScreen extends StatelessWidget {
-  const CustomerShipmentScreen({super.key, required this.shipmentId});
+  const CustomerShipmentScreen({super.key, required this.trackCode});
 
-  final int shipmentId;
+  final String trackCode;
 
   Future<void> _delete(BuildContext context, Shipment shipment) async {
-    final state = context.read<CustomerShipments>();
+    final state = context.read<ShipmentsController>();
     final messenger = ScaffoldMessenger.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
@@ -36,7 +36,7 @@ class CustomerShipmentScreen extends StatelessWidget {
     );
     if (confirmed != true) return;
     try {
-      await state.delete(shipment.id);
+      await state.delete(trackCode);
       if (context.mounted) context.go(customerPath);
     } on AppException catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
@@ -47,8 +47,8 @@ class CustomerShipmentScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.watch<CustomerShipments>();
-    final shipment = state.byId(shipmentId);
+    final state = context.watch<ShipmentsController>();
+    final shipment = state.find(trackCode);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Ачааны дэлгэрэнгүй'),
@@ -58,7 +58,7 @@ class CustomerShipmentScreen extends StatelessWidget {
               tooltip: 'Засах',
               icon: const Icon(Icons.edit),
               onPressed: () =>
-                  context.go('$customerPath/shipment/$shipmentId/edit'),
+                  context.go('$customerPath/shipment/$trackCode/edit'),
             ),
             IconButton(
               tooltip: 'Устгах',
@@ -75,7 +75,7 @@ class CustomerShipmentScreen extends StatelessWidget {
               children: [
                 ShipmentDetails(
                   shipment: shipment,
-                  loadHistory: () => state.history(shipmentId),
+                  loadHistory: () => state.history(trackCode),
                 ),
               ],
             ),

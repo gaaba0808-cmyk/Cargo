@@ -3,22 +3,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../domain/access.dart';
+import '../../domain/shipment.dart';
 import '../../domain/shipment_status.dart';
-import '../../state/admin_shipments.dart';
+import '../../state/shipments_controller.dart';
 import '../format.dart';
 import '../widgets/logout_button.dart';
-import '../widgets/message_view.dart';
+import '../widgets/refresh_button.dart';
+import '../widgets/shipments_body.dart';
 
 class AdminHomeScreen extends StatelessWidget {
   const AdminHomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final state = context.watch<AdminShipments>();
+    final state = context.watch<ShipmentsController>();
+    final shipments = state.visible;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Бүх ачаа'),
-        actions: const [LogoutButton()],
+        actions: const [RefreshButton(), LogoutButton()],
       ),
       body: Column(
         children: [
@@ -49,41 +52,34 @@ class AdminHomeScreen extends StatelessWidget {
               ],
             ),
           ),
-          Expanded(child: _list(context, state)),
+          Expanded(
+            child: ShipmentsBody(
+              state: state,
+              isEmpty: shipments.isEmpty,
+              emptyMessage: 'Ачаа олдсонгүй',
+              child: ListView.builder(
+                padding: const EdgeInsets.all(16),
+                itemCount: shipments.length,
+                itemBuilder: (context, index) =>
+                    _card(context, shipments[index]),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 
-  Widget _list(BuildContext context, AdminShipments state) {
-    if (state.hasError) {
-      return MessageView(message: 'Ачааг уншиж чадсангүй', onRetry: state.load);
-    }
-    final items = state.visible;
-    if (items == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (items.isEmpty) {
-      return const MessageView(message: 'Ачаа олдсонгүй');
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: items.length,
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return Card(
-          child: ListTile(
-            title: Text(item.shipment.trackCode),
-            subtitle: Text(
-              '${item.ownerName} · ${item.ownerPhone}\n'
-              '${item.shipment.status.label}',
-            ),
-            isThreeLine: true,
-            trailing: Text(formatPrice(item.shipment.price)),
-            onTap: () => context.go('$adminPath/shipment/${item.shipment.id}'),
-          ),
-        );
-      },
-    );
-  }
+  Widget _card(BuildContext context, Shipment shipment) => Card(
+    child: ListTile(
+      title: Text(shipment.trackCode),
+      subtitle: Text(
+        '${shipment.ownerName} · ${shipment.ownerPhone}\n'
+        '${shipment.status.label}',
+      ),
+      isThreeLine: true,
+      trailing: Text(formatPrice(shipment.price)),
+      onTap: () => context.go('$adminPath/shipment/${shipment.trackCode}'),
+    ),
+  );
 }

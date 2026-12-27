@@ -2,12 +2,16 @@ import 'package:sqflite/sqflite.dart';
 
 import '../domain/app_exception.dart';
 import '../domain/app_user.dart';
+import 'cloud_auth.dart';
 import 'password_hasher.dart';
 
+/// Firebase-ээр нэвтэрч, амжилттай бол хэрэглэгчийг SQLite-д хуулна.
+/// Интернэтгүй үед өмнө нь энэ утсаар нэвтэрсэн хүн SQLite дахь hash-аар орно.
 class AuthRepository {
-  AuthRepository(this._db);
+  AuthRepository(this._db, this._cloud);
 
   final Database _db;
+  final CloudAuth _cloud;
 
   /// Аппаас бүртгүүлсэн хүн үргэлж «Хэрэглэгч» ролетой.
   Future<AppUser> register({
@@ -15,45 +19,19 @@ class AuthRepository {
     required String phone,
     required String password,
   }) async {
-    final hash = await hashPassword(password);
-    try {
-      final id = await _db.insert('users', {
-        'name': name.trim(),
-        'phone': phone.trim(),
-        'password_hash': hash,
-        'role': UserRole.customer.name,
-      });
-      await _saveSession(id);
-      return AppUser(
-        id: id,
-        name: name.trim(),
-        phone: phone.trim(),
-        role: UserRole.customer,
-      );
-    } on DatabaseException catch (e) {
-      if (e.isUniqueConstraintError()) {
-        throw const AppException('Энэ утас бүртгэлтэй байна');
-      }
-      rethrow;
-    }
+    final profile = await _cloud.register(name.trim(), phone.trim(), password);
+    return _signIn(await _saveUser(profile, password));
   }
 
   Future<AppUser> login(String phone, String password) async {
-    final rows = await _db.query(
-      'users',
-      where: 'phone = ?',
-      whereArgs: [phone.trim()],
-    );
-    if (rows.isEmpty ||
-        !await verifyPassword(
-          password,
-          rows.first['password_hash']! as String,
-        )) {
-      throw const AppException('Утас эсвэл нууц үг буруу байна');
+    final AppUser user;
+    try {
+      final profile = await _cloud.login(phone.trim(), password);
+      user = await _saveUser(profile, password);
+    } on OfflineException {
+      return _signIn(await _loginOffline(phone.trim(), password));
     }
-    final user = _toUser(rows.first);
-    await _saveSession(user.id);
-    return user;
+    return _signIn(user);
   }
 
   /// Өмнө нэвтэрсэн хэрэглэгч, байхгүй бол null.
@@ -64,12 +42,56 @@ class AuthRepository {
     return rows.isEmpty ? null : _toUser(rows.first);
   }
 
-  Future<void> logout() => _db.delete('session');
+  Future<void> logout() async {
+    await _db.delete('session');
+    await _cloud.logout();
+  }
 
-  Future<void> _saveSession(int userId) => _db.insert('session', {
-    'id': 1,
-    'user_id': userId,
-  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  Future<AppUser> _loginOffline(String phone, String password) async {
+    final rows = await _db.query(
+      'users',
+      where: 'phone = ? AND password_hash IS NOT NULL',
+      whereArgs: [phone],
+    );
+    if (rows.isEmpty) throw const OfflineException();
+    final hash = rows.first['password_hash']! as String;
+    if (!await verifyPassword(password, hash)) {
+      throw const AppException('Утас эсвэл нууц үг буруу байна');
+    }
+    return _toUser(rows.first);
+  }
+
+  Future<AppUser> _saveUser(Profile profile, String password) async {
+    final values = {
+      'name': profile.name,
+      'phone': profile.phone,
+      'role': profile.role.name,
+      'password_hash': await hashPassword(password),
+    };
+    return _db.transaction((txn) async {
+      final updated = await txn.update(
+        'users',
+        values,
+        where: 'phone = ?',
+        whereArgs: [profile.phone],
+      );
+      if (updated == 0) await txn.insert('users', values);
+      final rows = await txn.query(
+        'users',
+        where: 'phone = ?',
+        whereArgs: [profile.phone],
+      );
+      return _toUser(rows.single);
+    });
+  }
+
+  Future<AppUser> _signIn(AppUser user) async {
+    await _db.insert('session', {
+      'id': 1,
+      'user_id': user.id,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return user;
+  }
 
   AppUser _toUser(Map<String, Object?> row) => AppUser(
     id: row['id']! as int,

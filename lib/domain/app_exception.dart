@@ -7,3 +7,8 @@ class AppException implements Exception {
   @override
   String toString() => message;
 }
+
+/// Серверт хүрч чадаагүй. Уншихдаа SQLite хуулбарыг ашиглана.
+class OfflineException extends AppException {
+  const OfflineException() : super('Интернэт холболтоо шалгана уу');
+}
